@@ -618,12 +618,19 @@
     if (!('caches' in window)) return Promise.reject(new Error('Offline maps are not supported in this browser.'));
     var done = 0, saved = 0, failed = 0, idx = 0, aborted = false;
     return caches.open(SC.env.CACHE + 'saved-v1').then(function (cache) {
+      function pause(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
+      function grab(u) {
+        var ctl = typeof AbortController === 'function' ? new AbortController() : null, t = setTimeout(function () { if (ctl) ctl.abort(); }, 25000);
+        return fetch(u, { mode: 'cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined }).then(function (r) { if (!r.ok) throw new Error('bad'); return r.blob().then(function (b) { return cache.put(u, new Response(b, { headers: { 'Content-Type': r.headers.get('Content-Type') || '' } })); }); })
+          .then(function () { clearTimeout(t); return true; }, function (e) { clearTimeout(t); throw e; });
+      }
       function worker() {
         if (idx >= list.length || aborted) return Promise.resolve();
         var url = list[idx++];
         return cache.match(url).then(function (hit) {
           if (hit) return true;
-          return fetch(url, { mode: 'cors', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('bad'); return cache.put(url, r).then(function () { return true; }); });
+          // weak signal drops some of these: three tries each, with a pause, before calling it failed
+          return grab(url).catch(function () { return pause(1000).then(function () { return grab(url); }); }).catch(function () { return pause(3000).then(function () { return grab(url); }); });
         }).then(function () { saved++; }, function () { failed++; if (saved === 0 && failed >= 8) aborted = true; })
           .then(function () { done++; if (progress) progress(done, list.length); return worker(); });
       }
