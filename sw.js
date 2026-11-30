@@ -4,27 +4,31 @@
  *  - Map library (Leaflet, leaflet-rotate): shipped with the app in vendor/, cached on install.
  *  - Fonts from CDNs: cached the first time they load.
  *  - Forecast and elevation calls are never cached here (the app keeps its own copy). */
-const VERSION = 'v47';
-const SHELL = 'sc-shell-' + VERSION;
-const TILES = 'sc-tiles-v1';
-const LIBS = 'sc-libs-' + VERSION;
+const VERSION = 'v48';
+// The test copy shares this web address with the live app, so it keeps its caches under its own names (see js/env.js).
+const P = self.location.pathname.startsWith('/standcast-test/') ? 'sct-' : 'sc-';
+const SHELL = P + 'shell-' + VERSION;
+const TILES = P + 'tiles-v1';
+const SAVED = P + 'saved-v1';   // what the hunter saved for offline on purpose: never trimmed
+const LIBS = P + 'libs-' + VERSION;
+async function saved(req) { return (await caches.open(SAVED)).match(req.url); }
 const FILES = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/engine.js', 'js/exif.js', 'js/marktypes.js', 'js/store.js', 'js/pins.js', 'js/weather.js', 'js/map.js', 'js/flow.js', 'js/publand.js', 'js/roads.js', 'js/parcels.js', 'js/labels.js', 'js/search.js', 'js/app.js',
+  'js/env.js', 'js/engine.js', 'js/exif.js', 'js/marktypes.js', 'js/store.js', 'js/pins.js', 'js/weather.js', 'js/map.js', 'js/flow.js', 'js/publand.js', 'js/roads.js', 'js/parcels.js', 'js/labels.js', 'js/search.js', 'js/app.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/leaflet-rotate/leaflet-rotate-src.js',
   'vendor/leaflet/images/layers.png', 'vendor/leaflet/images/layers-2x.png',
   'vendor/leaflet/images/marker-icon.png', 'vendor/leaflet/images/marker-icon-2x.png', 'vendor/leaflet/images/marker-shadow.png'
 ];
 const MAX_TILES = 4000;
-const DEM = 'sc-dem-v1', MAX_DEM = 150;   // about 260 KB each
+const DEM = P + 'dem-v1', MAX_DEM = 150;   // about 260 KB each
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(
-    keys.filter((k) => (k.startsWith('sc-shell-') && k !== SHELL) || (k.startsWith('sc-libs-') && k !== LIBS)).map((k) => caches.delete(k))
+    keys.filter((k) => (k.startsWith(P + 'shell-') && k !== SHELL) || (k.startsWith(P + 'libs-') && k !== LIBS)).map((k) => caches.delete(k))
   )).then(() => self.clients.claim()));
 });
 
@@ -41,11 +45,13 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  // a "save for offline" download: the page stores it itself, so do not keep a second copy
+  if (req.cache === 'no-store' && url.origin !== self.location.origin) return;
 
   // Ground heights for the bench layer: fixed squares, so keep them (a small separate store, oldest dropped first).
   if (url.hostname === 'elevation.nationalmap.gov' && url.search.indexOf('format=bsq') > 0) {
     e.respondWith(caches.open(DEM).then(async (c) => {
-      const hit = await c.match(req.url);
+      const hit = (await saved(req)) || (await c.match(req.url));
       if (hit) return hit;
       try {
         const res = await fetch(req);
@@ -60,7 +66,7 @@ self.addEventListener('fetch', (e) => {
       (url.hostname === 'elevation.nationalmap.gov' && url.pathname.indexOf('exportImage') > 0) ||
       (url.hostname === 'carto.nationalmap.gov' && url.pathname.indexOf('/export') > 0)) {   // road and place-name tiles; searches are not kept
     e.respondWith(caches.open(TILES).then(async (c) => {
-      const hit = await c.match(req.url);
+      const hit = (await saved(req)) || (await c.match(req.url));
       if (hit) return hit;
       try {
         const res = await fetch(req);

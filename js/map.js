@@ -594,14 +594,36 @@
     var bounds = map.getBounds().pad(0.2), maxZ = MAX_NATIVE, list;
     do { list = tileList(bounds, 13, maxZ); maxZ--; } while (list.length > 1400 && maxZ >= 13);
     if (list.length > 1400) return Promise.reject(new Error('That area is too large. Zoom in and try again.'));
-    var key = baseKey, done = 0, saved = 0, failed = 0, idx = 0, aborted = false;
-    return caches.open('sc-tiles-v1').then(function (cache) {
+    var key = baseKey;
+    return saveUrls(list.map(function (t) { return tileUrl(key, t); }), progress);
+  }
+  // Base map tiles covering the given spots: wide boxes zoomed out, boxM meters at zoom 16 and 17, and the middle 300 m at zoom 18.
+  function tilesAround(spots, boxM) {
+    var seen = {}, out = [], native = BASES[baseKey].maxNative || MAX_NATIVE;
+    spots.forEach(function (p) {
+      function add(m, z0, z1) {
+        var dLat = m / 111320, dLng = m / (111320 * Math.cos(p.lat * Math.PI / 180));
+        tileList(L.latLngBounds([p.lat - dLat, p.lng - dLng], [p.lat + dLat, p.lng + dLng]), z0, Math.min(z1, native)).forEach(function (t) {
+          var u = tileUrl(baseKey, t); if (!seen[u]) { seen[u] = 1; out.push(u); }
+        });
+      }
+      add(5000, 13, 13); add(3200, 14, 15);   // zoomed out, the screen shows far more ground
+      add(boxM, 16, 17);
+      add(300, 18, 18);
+    });
+    return out;
+  }
+  // Downloads a list of URLs into the offline store, which browsing never pushes anything out of.
+  function saveUrls(list, progress) {
+    if (!('caches' in window)) return Promise.reject(new Error('Offline maps are not supported in this browser.'));
+    var done = 0, saved = 0, failed = 0, idx = 0, aborted = false;
+    return caches.open(SC.env.CACHE + 'saved-v1').then(function (cache) {
       function worker() {
         if (idx >= list.length || aborted) return Promise.resolve();
-        var t = list[idx++], url = tileUrl(key, t);
+        var url = list[idx++];
         return cache.match(url).then(function (hit) {
           if (hit) return true;
-          return fetch(url, { mode: 'cors' }).then(function (r) { if (!r.ok) throw new Error('bad'); return cache.put(url, r).then(function () { return true; }); });
+          return fetch(url, { mode: 'cors', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('bad'); return cache.put(url, r).then(function () { return true; }); });
         }).then(function () { saved++; }, function () { failed++; if (saved === 0 && failed >= 8) aborted = true; })
           .then(function () { done++; if (progress) progress(done, list.length); return worker(); });
       }
@@ -614,7 +636,7 @@
 
   SC.map = {
     BASES: BASES, init: init, setBasemap: setBasemap, render: render, renderField: renderField, bounds: bounds, flyTo: flyTo, fitPoints: fitPoints,
-    center: center, setPlacing: setPlacing, invalidate: invalidate, locate: locate, watch: watch, unwatch: unwatch, watching: watching, cacheArea: cacheArea,
+    center: center, setPlacing: setPlacing, invalidate: invalidate, locate: locate, watch: watch, unwatch: unwatch, watching: watching, cacheArea: cacheArea, tilesAround: tilesAround, saveUrls: saveUrls,
     panByPixels: panByPixels, setPending: setPending, setFound: setFound, fitBox: fitBox, renderBenches: renderBenches, setBenchOpacity: setBenchOpacity, renderSpots: renderSpots, renderSites: renderSites, renderMeasure: renderMeasure, setOverlay: setOverlay, OVER: OVER, get leaflet() { return map; }, bearing: bearing, setBearing: setBearing, setFollow: setFollow, setHeading: setHeading, get following() { return follow; }, get lastFix() { return lastFix; }, get canRotate() { return !!map.setBearing; }, get basemap() { return baseKey; }, get zoom() { return map.getZoom(); }
   };
 })();

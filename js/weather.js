@@ -6,7 +6,7 @@
   'use strict';
   var SC = window.SC = window.SC || {};
   var E = SC.engine;
-  var KEY = 'standcast.forecast.v2', PKEY = 'standcast.nwspoint.v1';
+  var KEY = SC.env.key('standcast.forecast.v2'), PKEY = SC.env.key('standcast.nwspoint.v1');
   var TTL = 20 * 60 * 1000;
   var NWS = 'https://api.weather.gov';
   var cache = {}; // "37.66,-93.76" -> { fc, at }
@@ -14,7 +14,7 @@
 
   try { cache = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { cache = {}; }
   try { points = JSON.parse(localStorage.getItem(PKEY) || '{}') || {}; } catch (e) { points = {}; }
-  try { localStorage.removeItem('standcast.forecast.v1'); } catch (e) { /* old Open-Meteo copy */ }
+  try { localStorage.removeItem(SC.env.key('standcast.forecast.v1')); } catch (e) { /* old Open-Meteo copy */ }
 
   function persist() {
     try {
@@ -136,7 +136,7 @@
   }
 
   /* ---------- elevation grid for the thermal-flow layer ---------- */
-  var EKEY = 'standcast.elev.v2', ELEV_MAX = 6000;   // v2: lidar elevations (v1 was 90 m only)
+  var EKEY = SC.env.key('standcast.elev.v2'), ELEV_MAX = 12000;   // v2: lidar elevations (v1 was 90 m only)
   var elev = {};
   try { elev = JSON.parse(localStorage.getItem(EKEY) || '{}') || {}; } catch (e) { elev = {}; }
   var elevDirty = false, elevTimer = 0;
@@ -179,12 +179,26 @@
    * first). The service worker keeps them for use offline. */
   var DEM_URL = 'https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage';
   var MERC = 20037508.342789244, demCache = {}, demOrder = [], DEM_KEEP = 40;
+  function demUrl(z, x, y, px) {
+    var span = 2 * MERC / Math.pow(2, z), x0 = -MERC + x * span, y1 = MERC - y * span;
+    return DEM_URL + '?bbox=' + [x0, y1 - span, x0 + span, y1].map(function (v) { return v.toFixed(2); }).join(',') +
+      '&bboxSR=3857&imageSR=3857&size=' + px + ',' + px + '&format=bsq&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image';
+  }
+  // The zoom-15 squares (the ones Best stand spots reads) within m meters of each spot.
+  function demUrlsAround(spots, m) {
+    var seen = {}, out = [];
+    spots.forEach(function (p) {
+      var dLat = m / 111320, dLng = m / (111320 * Math.cos(p.lat * Math.PI / 180));
+      var t = E.demTiles({ s: p.lat - dLat, n: p.lat + dLat, w: p.lng - dLng, e: p.lng + dLng }, 0, 64, 15);
+      if (!t) return;
+      for (var y = 0; y < t.ny; y++) for (var x = 0; x < t.nx; x++) { var u = demUrl(t.z, t.x0 + x, t.y0 + y, t.px); if (!seen[u]) { seen[u] = 1; out.push(u); } }
+    });
+    return out;
+  }
   function demTile(z, x, y, px) {
     var key = z + '/' + x + '/' + y;
     if (demCache[key]) return demCache[key];
-    var span = 2 * MERC / Math.pow(2, z), x0 = -MERC + x * span, y1 = MERC - y * span;
-    var url = DEM_URL + '?bbox=' + [x0, y1 - span, x0 + span, y1].map(function (v) { return v.toFixed(2); }).join(',') +
-      '&bboxSR=3857&imageSR=3857&size=' + px + ',' + px + '&format=bsq&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image';
+    var url = demUrl(z, x, y, px);
     var ctl = typeof AbortController === 'function' ? new AbortController() : null;
     var t = setTimeout(function () { if (ctl) ctl.abort(); }, 25000);
     var p = fetch(url, { signal: ctl ? ctl.signal : undefined })
@@ -223,5 +237,5 @@
     });
   }
 
-  SC.weather = { loadFor: loadFor, fetchTerrain: fetchTerrain, elevations: elevations, demMosaic: demMosaic, TTL: TTL };
+  SC.weather = { loadFor: loadFor, fetchTerrain: fetchTerrain, elevations: elevations, demMosaic: demMosaic, demUrlsAround: demUrlsAround, TTL: TTL };
 })();

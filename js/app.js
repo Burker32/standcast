@@ -574,6 +574,7 @@
           h('span', { class: 'why info' }, data.loading ? 'Loading forecast…' : 'No forecast for this stand yet.'))));
     });
     root.appendChild(h('button', { class: 'btn wide-btn', type: 'button', onclick: findSites }, icon('search', 16), 'Best 5 stand spots for this hunt (map in view)'));
+    root.appendChild(readyCard());
     root.appendChild(h('p', { class: 'fine' }, 'Wind is modeled from a weather forecast. Thermals are estimated from the slope, sun and clouds. Scores are a guide, so trust your own read of the woods.'));
     return root;
   }
@@ -678,7 +679,7 @@
    * Before each sit, StandCast's call for every stand is saved on this device (PRED_KEY). When a sit is logged
    * with the hunter's own wind check, that call is copied into the sit, so the two can be compared later.
    * Once 3 or more checks agree that a stand's air runs off the forecast, the stand gets a learned turn (windFix). */
-  const PRED_KEY = 'standcast.preds.v1';
+  const PRED_KEY = SC.env.key('standcast.preds.v1');
   let lastSnap = 0;
   function loadPreds() { try { return JSON.parse(localStorage.getItem(PRED_KEY)) || {}; } catch (e) { return {}; } }
   function predFrom(s, ev) {
@@ -695,21 +696,18 @@
     stands().forEach((s) => {
       const fc = data.fc[s.id]; if (!fc || s.example) return;
       const now = E.nowMinFor(fc);
-      ['AM', 'PM'].forEach((kind) => {
-        const w = E.sitWindowFor(fc, today, kind);
-        if (w && now <= w.start + 30) keep[sitKey(s.id, today, kind)] = predFrom(s, E.evaluateSit(s, fc, w, now));
-      });
+      [today, E.dateKey(now + 1440)].forEach((day) => ['AM', 'PM'].forEach((kind) => {
+        const w = E.sitWindowFor(fc, day, kind);
+        if (w && now <= w.start + 30) keep[sitKey(s.id, day, kind)] = predFrom(s, E.evaluateSit(s, fc, w, now));
+      }));
     });
     Object.keys(keep).forEach((k) => { const p = k.split('|'); if (E.dayDiff(p[p.length - 2], today) > 10) delete keep[k]; });
     try { localStorage.setItem(PRED_KEY, JSON.stringify(keep)); } catch (e) { /* storage full: the log still works without calls */ }
   }
-  // StandCast's call for a stand's sit: the saved one, or worked out now if the forecast still covers that day.
+  // StandCast's call for a stand's sit. Only one saved beforehand counts: the weather service drops hours once they
+  // have passed, so a call worked out later would be made up from the wrong hours and spoil the track record.
   function predFor(s, date, kind) {
-    const saved = loadPreds()[sitKey(s.id, date, kind)];
-    if (saved) return saved;
-    const fc = data.fc[s.id], w = fc && E.sitWindowFor(fc, date, kind);
-    if (!w || w.start < fc.t[0]) return null;
-    return predFrom(s, E.evaluateSit(s, fc, w, E.nowMinFor(fc)));
+    return loadPreds()[sitKey(s.id, date, kind)] || null;
   }
   function saveSits(s, sits) {
     const fix = E.windFixFrom(sits), was = s.windFix;
@@ -831,7 +829,8 @@
   function routeLine(s, which) { const r = s.routes || {}; return which === 'out' ? (r.out || r.in || null) : (r.in || null); }
   function routePts(line) {
     const key = JSON.stringify(line);
-    if (routeTerrain[key]) return routeTerrain[key];
+    const got = routeTerrain[key];
+    if (got && (!got.missing || !navigator.onLine || Date.now() - got.at < 60000)) return got;   // incomplete: try again in a minute
     if (routeBusy[key]) return null;
     const pts = E.resampleLine(line).pts, probes = [];
     pts.forEach((p) => E.terrainProbePoints(p.lat, p.lng, 25).forEach((q) => probes.push(q)));
@@ -843,8 +842,8 @@
         if (zz.some((v) => v == null)) { missing++; return; }
         p.terrain = E.terrainFromSamples(zz[1], zz[2], zz[3], zz[4], 25);
       });
-      routeTerrain[key] = { pts: pts, missing: missing };
-    }).catch(() => { routeTerrain[key] = { pts: pts, missing: pts.length }; })
+      routeTerrain[key] = { pts: pts, missing: missing, at: Date.now() };
+    }).catch(() => { routeTerrain[key] = { pts: pts, missing: pts.length, at: Date.now() }; })
       .then(() => { delete routeBusy[key]; renderSheet(); renderMap(); });
     return null;
   }
@@ -1692,6 +1691,120 @@
       h('button', { class: 'btn small', type: 'button', onclick: pickPins }, 'Import pins'),
       h('button', { class: 'btn small', type: 'button', onclick: exportPins }, 'Export pins (GPX)'));
   }
+  /* ---- get ready for a hunt: save everything the stands near the map need with no signal ----
+   * Nearby = within 5 miles of the middle of the map. Map and ground squares go in the offline store (M.saveUrls). */
+  const READY_M = 8047, READY_TILES = 3000;
+  function readyStands() {
+    const c = M.center();
+    return stands().map((s) => ({ s: s, d: distM(c.lat, c.lng, s.lat, s.lng) })).filter((x) => x.d <= READY_M).sort((a, b) => a.d - b.d).map((x) => x.s);
+  }
+  function getReady() {
+    if (ui.ready && ui.ready.busy) return;
+    const list = readyStands();
+    if (!list.length) { toast('Move the map to the place you are hunting first. No stands within 5 miles of it.'); return; }
+    if (navigator.onLine === false) { toast('You have no signal right now. Do this before you leave.'); return; }
+    const r = ui.ready = { busy: true, n: list.length, now: '', rows: [] };
+    const say = (t) => { r.now = t; const el = document.querySelector('.ready-now'); if (el) el.textContent = t; else renderSheet(); };
+    const row = (ok, text) => { r.rows.push([ok, text]); };
+    const pct = (word) => (d, t) => { if (d % 10 === 0 || d === t) say(word + ' ' + Math.round(d / t * 100) + '%'); };
+    const lines = []; list.forEach((s) => ['in', 'out'].forEach((w) => { const l = (s.routes || {})[w]; if (l) lines.push(l); }));
+    const spots = list.map((s) => ({ lat: s.lat, lng: s.lng }));
+    lines.forEach((l) => E.resampleLine(l, 400).pts.forEach((p) => spots.push({ lat: p.lat, lng: p.lng })));
+    renderSheet();
+    say('Getting the forecast…');
+    SC.env.keepStorage();
+    W.loadFor(stands(), true).then((f) => {
+      data.fc = f.byStand; data.error = f.error; data.at = f.at; data.stale = f.stale || f.missing;
+      const fresh = list.every((s) => f.byStand[s.id]) && !f.error;
+      row(fresh, fresh ? 'Forecast, updated just now' : 'Forecast could not be fully updated');
+      say('Reading the ground at your stands…');
+      return ensureTerrain();
+    }).then(() => {
+      const bad = list.filter((s) => !s.terrain || s.terrain.src !== 'lidar').length;
+      row(!bad, bad ? 'Ground at ' + bad + ' of ' + list.length + ' stands did not load' : 'Ground and thermals at ' + list.length + (list.length === 1 ? ' stand' : ' stands'));
+      snapPreds(true);
+      if (!lines.length) return null;
+      say('Reading the ground along your walks…');
+      const probes = []; lines.forEach((l) => E.resampleLine(l).pts.forEach((p) => E.terrainProbePoints(p.lat, p.lng, 25).forEach((q) => probes.push(q))));
+      return W.elevations(probes).then((z) => { const miss = z.filter((v) => v == null).length; row(!miss, miss ? 'Ground along your walks is incomplete' : 'Scent check for ' + lines.length + (lines.length === 1 ? ' walk' : ' walks')); });
+    }).then(() => {
+      const urls = M.tilesAround(spots, 800), use = urls.slice(0, READY_TILES);
+      say('Saving the map…');
+      return M.saveUrls(use, pct('Saving the map')).then((x) => {
+        const name = M.BASES[M.basemap].label;
+        row(!x.failed && use.length === urls.length, name + ' map: ' + x.saved + ' of ' + urls.length + ' pieces saved' + (use.length < urls.length ? ' (too many stands at once; the nearest were saved)' : ''));
+      }, (e) => row(false, 'Map: ' + (e.message || 'could not be saved')));
+    }).then(() => {
+      say('Saving the ground for Best stand spots…');
+      return M.saveUrls(W.demUrlsAround(list, 1500).slice(0, 80), pct('Saving the ground')).then((x) => row(!x.failed, 'Ground for Best stand spots: ' + x.saved + ' of ' + x.total + ' squares saved'), () => row(false, 'Ground for Best stand spots could not be saved'));
+    }).then(() => new Promise((ok) => setTimeout(ok, 1700))).catch(() => row(false, 'Something went wrong before it finished. Try again.')).then(() => {   // the wait lets the ground heights reach storage
+      const app = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+      row(app, app ? 'The app itself opens with no signal' : 'The app is not saved yet. Close it, open it again, then repeat this.');
+      r.busy = false; r.ok = r.rows.every((x) => x[0]); r.at = Date.now();
+      recompute();
+      toast(r.ok ? 'Ready for the woods' : 'Finished, but some parts did not save');
+    });
+  }
+  function readyCard() {
+    const r = ui.ready;
+    if (!r) return h('button', { class: 'btn wide-btn', type: 'button', onclick: getReady }, 'Get ready for no signal');
+    if (r.busy) return h('div', { class: 'note' }, h('p', null, h('b', null, 'Saving for no signal. Keep the app open.')), h('p', { class: 'line dim ready-now' }, r.now));
+    return h('div', { class: 'note' + (r.ok ? ' good' : ' warn') },
+      h('p', null, h('b', null, r.ok ? 'Ready for no signal' : 'Not fully ready'), '  ·  ' + localTime(r.at)),
+      r.rows.map((x) => h('p', { class: 'why ' + (x[0] ? 'good' : 'bad') }, x[1])),
+      h('div', { class: 'row2' },
+        h('button', { class: 'btn small', type: 'button', onclick: getReady }, r.ok ? 'Save again' : 'Try again'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => { ui.ready = null; renderSheet(); } }, 'Close')));
+  }
+
+  /* ---- feedback: the phone's own share sheet, so no address or account is needed. No locations are included. ---- */
+  function sendFeedback() {
+    const ua = navigator.userAgent, note = ($('fb-note') && $('fb-note').value.trim()) || '';
+    if (!note) { toast('Type what happened first.'); return; }
+    const text = 'StandCast feedback\n\n' + note + '\n\n--- for fixing it (no locations) ---\n' +
+      'Version ' + (ui.version || 'unknown') + (SC.env.TEST ? ' TEST' : '') + ', ' + (SC.env.installed() ? 'home screen' : 'browser') + ', ' + (navigator.onLine ? 'online' : 'no signal') + '\n' +
+      'Screen ' + innerWidth + 'x' + innerHeight + ', map ' + M.basemap + ' zoom ' + M.zoom + ', turned ' + Math.round(M.bearing()) + '\n' +
+      stands().length + ' stands, ' + S.state.marks.length + ' marks' + (data.error ? ', forecast: ' + data.error : '') + (SC.lastError ? '\nLast error: ' + SC.lastError : '') + '\n' + ua;
+    const copy = () => {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('Copied. Paste it into a text to the person who gave you StandCast.'), () => toast('Could not copy it.'));
+      else toast('This browser cannot share or copy text.');
+    };
+    if (navigator.share) navigator.share({ text: text }).catch((e) => { if (!e || e.name !== 'AbortError') copy(); });
+    else copy();
+  }
+  function feedbackBlock() {
+    return h('div', { class: 'block' }, h('h3', null, 'Send feedback'),
+      h('p', { class: 'line' }, 'Say what happened and what you expected. Send opens your phone\'s share sheet: pick Messages and send it to the person who gave you StandCast. Your version, phone type and screen are added. Your stands and locations are not.'),
+      h('textarea', { id: 'fb-note', rows: 4, maxlength: 1500, placeholder: 'What happened?', 'aria-label': 'Feedback', value: ui.fbNote || '', oninput: (e) => { ui.fbNote = e.target.value; } }),
+      h('button', { class: 'btn', type: 'button', onclick: sendFeedback }, 'Send feedback'));
+  }
+  // Is the phone keeping the data, and is this the home-screen copy?
+  function keepLine() {
+    const st = ui.keep === 'kept' ? 'This phone has agreed to keep StandCast\'s data.' : ui.keep === 'not' ? 'This phone has not agreed to keep the data permanently, so backups matter more.' : 'This phone does not say whether it keeps the data, so keep backups.';
+    return [h('p', { class: 'line dim' }, st),
+      SC.env.installed() ? null : h('p', { class: 'line dim' }, 'You are in a browser tab. On an iPhone the home-screen app keeps its own separate data. Before you switch to it, save a backup here, then restore it there.')];
+  }
+
+  /* ---- battery saver: with no touch, the animation rests after a minute and GPS after five (not while following) ---- */
+  const REST_MS = 60000, GPS_MS = 300000;
+  let lastTouch = Date.now(), gpsPaused = false;
+  const saverOn = () => settings().saver !== false;
+  function wake() {
+    lastTouch = Date.now();
+    if (SC.flow) SC.flow.rest(false);
+    if (gpsPaused) { gpsPaused = false; if (wantLocation && !document.hidden) M.watch(); }
+  }
+  function saverTick() {
+    if (!saverOn() || document.hidden) return;
+    const idle = Date.now() - lastTouch;
+    if (idle >= REST_MS && SC.flow) SC.flow.rest(true);
+    if (idle >= GPS_MS && !M.following && M.watching()) { gpsPaused = true; M.unwatch(); }
+  }
+  function startSaver() {
+    ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach((k) => document.addEventListener(k, wake, { passive: true, capture: true }));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+    setInterval(saverTick, 5000);
+  }
   /* ---- backup ---- */
   function saveBackup() {
     return S.exportAll().then((b) => {
@@ -1728,7 +1841,7 @@
     root.appendChild(h('div', { class: 'block' }, h('h3', null, 'Wind checks: keeping StandCast honest'),
       h('p', { class: 'line' }, 'Before each sit, StandCast saves its wind call for every stand on this phone. After the sit, open the stand, tap Log a sit, and tap the way the wind was coming from (milkweed, smoke or powder at the stand). StandCast scores its own call against yours: a call within one compass point counts as a match.'),
       h('p', { class: 'line' }, 'Each stand keeps a track record. Once 3 or more of your checks agree that the air at a stand runs off the forecast, for example a draw that bends a southwest wind to the west, StandCast turns that stand\'s modeled wind to match. You can switch the correction off on the stand.'),
-      h('p', { class: 'line' }, 'A sit logged days later, with no saved call for that day, is kept but not scored.')));
+      h('p', { class: 'line' }, 'Calls are saved when you open the app with a forecast, for that day and the next. A sit with no call saved beforehand is kept but not scored.')));
     root.appendChild(h('div', { class: 'block' }, h('h3', null, 'Walk in and out'),
       h('p', { class: 'line' }, 'Open a stand and tap Draw my walk in. Tap where you park, then each turn on the way; the stand is added at the end. "Start at me" begins the line where you are standing. StandCast walks the route at about 2 mph so you reach the stand as the hunt window opens, and works out the wind and slope thermals at each step.'),
       h('p', { class: 'line' }, 'On the map, white ticks show where your scent drifts as you walk; red ticks mean it reaches bedding, a trail, a scrape, a rub, food, water or a sighting you marked. The way out is checked as you leave at the end of the window, on the same path unless you draw a different one.')));
@@ -1769,11 +1882,18 @@
         .then(() => { sizeBtn.disabled = false; sizeBtn.textContent = 'Save this map area for offline'; });
     });
     root.appendChild(h('div', { class: 'block' }, h('h3', null, 'No signal in the woods'),
-      h('p', { class: 'line' }, 'Zoom to the property you hunt, then save the map. Your stands, marks and the last forecast also work offline. Install StandCast to your home screen for the best results.'), sizeBtn));
+      h('p', { class: 'line' }, 'Zoom to the property you hunt, then save the map. Your stands, marks and the last forecast also work offline. Install StandCast to your home screen for the best results.'), sizeBtn,
+      h('p', { class: 'line' }, 'Better: move the map to where you hunt and tap Get ready for no signal. It saves the forecast, the map you are using, the ground and your walk checks for every stand within 5 miles, then tells you what did and did not save. Roads, property lines, new public land areas and the moving thermal picture in places you have not viewed still need signal.'),
+      readyCard()));
+    root.appendChild(feedbackBlock());
+    root.appendChild(h('div', { class: 'block' }, h('h3', null, 'Battery saver'),
+      h('p', { class: 'line' }, 'After a minute without a touch the moving air freezes, and after five minutes the GPS pauses (it keeps running while the map is following you). Touch the screen and both carry on.'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: saverOn(), onchange: (e) => { settings().saver = e.target.checked; S.save(); wake(); } }), 'Save battery when I am not touching the screen')));
     const imp = $('file-import');
     root.appendChild(h('div', { class: 'block' }, h('h3', null, 'Backup'),
       h('p', { class: 'line' }, 'Your data lives on this device. Save a backup before you clear browser data or switch phones. The backup file holds your stands, marks and photos.'),
       h('p', { class: 'fine' }, 'Last backup: ' + backupAge(settings().backup.at) + '.'),
+      keepLine(),
       h('div', { class: 'row2' },
         h('button', { class: 'btn', type: 'button', onclick: saveBackup }, 'Save a backup'),
         h('button', { class: 'btn', type: 'button', onclick: () => { imp.value = ''; imp.click(); } }, 'Restore a backup'))));
@@ -1853,7 +1973,7 @@
     wireSheetDrag();
     window.addEventListener('resize', () => M.invalidate());
     if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--sheet-h', $('sheet').offsetHeight + 'px')).observe($('sheet'));
-    document.addEventListener('visibilitychange', () => { if (document.hidden) M.unwatch(); else if (wantLocation) M.watch(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) M.unwatch(); else if (wantLocation) { gpsPaused = false; M.watch(); } });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && stands().length && data.at && Date.now() - data.at > W.TTL) refresh(); });
     window.addEventListener('online', () => { if (stands().length) refresh(true); });
   }
@@ -2094,6 +2214,7 @@
     startHeading();
   }
 
+  window.addEventListener('error', (e) => { SC.lastError = String(e.message || '').slice(0, 160) + ' ' + String(e.filename || '').split('/').pop() + ':' + (e.lineno || ''); });
   function boot() {
     if (!window.L) {
       $('map').textContent = 'The map could not load. Check your connection and reload.';
@@ -2163,6 +2284,11 @@
     refresh();
     loadField();
     startLocation();
+    startSaver();
+    if (SC.env.TEST) document.querySelector('.brand-name').textContent = 'TEST';
+    // ask the phone to keep our data once there is something to lose; some browsers show a prompt
+    (stands().length || S.state.marks.length ? SC.env.keepStorage() : SC.env.storageState()).then((k) => { ui.keep = k; });
+    SC.env.version().then((v) => { ui.version = v; });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   SC.app = { boot: boot, _ui: ui, _data: data };

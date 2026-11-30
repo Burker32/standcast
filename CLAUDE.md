@@ -6,19 +6,21 @@ A bowhunting app that answers "which stand tonight?" It models wind, thermals, s
 
 - This is a static PWA (plain HTML, CSS and JavaScript). There is no build step, no framework and no bundler.
 - It's hosted on GitHub Pages at **https://burker32.github.io/standcast/**, served from the `main` branch (root folder) of the public repo `Burker32/standcast`.
+- **Changes go to the test address first.** https://burker32.github.io/standcast-test/ is the repo `Burker32/standcast-test` (git remote `test`). Work on branch `next` and run `git push test next:main`. Only after the owner has tried it and says so: `git switch main`, `git merge --ff-only next`, `git push origin main`, `git switch next`. Never push to `origin main` without that approval.
+- Both addresses are one web origin and share browser storage. `js/env.js` (loads first) prefixes every localStorage key, the IndexedDB name and (with the matching line in `sw.js`) every cache for the test copy. **Any new stored key, database or cache must go through `SC.env.key()` / `SC.env.CACHE`.** No commit differs between the two.
 - To deploy a change:
   1. Edit the files.
   2. Bump `VERSION` in `sw.js`.
   3. Run `npm test`, and `node --check` on each edited JS file.
-  4. Commit and push to `main`. GitHub Pages rebuilds the site by itself, usually within a minute or two.
-- **Every deploy must bump `VERSION` in `sw.js`** (currently `'v47'`). The service worker serves cache-first, so phones keep the old app until the version changes. After a deploy, the owner closes and reopens the app once.
+  4. Commit on `next` and push to the test address, then to `main` once approved (see above). GitHub Pages rebuilds the site by itself, usually within a minute or two.
+- **Every deploy must bump `VERSION` in `sw.js`** (currently `'v48'` on `next`; check the live `sw.js` for what testers have). The service worker serves cache-first, so phones keep the old app until the version changes. After a deploy, the owner closes and reopens the app once.
 - The app is served from the `/standcast/` subfolder, so every path in `index.html`, `manifest.webmanifest` and `sw.js` must stay relative (no leading `/`).
 - The repo is public. `CLAUDE.local.md` and zip files are kept out by `.gitignore`. Check `git status` before committing so nothing private goes up.
 - The empty `.nojekyll` file tells GitHub Pages to serve the files as they are.
 
 ## Files
 
-Scripts load in this order in `index.html`: engine, exif, marktypes, store, pins, weather, map, flow, publand, roads, parcels, labels, search, app. Each file attaches to `window.SC`.
+Scripts load in this order in `index.html`: env, engine, exif, marktypes, store, pins, weather, map, flow, publand, roads, parcels, labels, search, app. Each file attaches to `window.SC`.
 
 - **`js/engine.js`:** pure math with no DOM or network, so it's unit-testable.
   - Wind vectors and scent cones.
@@ -74,7 +76,10 @@ Scripts load in this order in `index.html`: engine, exif, marktypes, store, pins
   - Best stand spots (top of the + menu and the Stands tab): `findSites()` loads zoom-15 lidar for the view (zoom 15 and up) and its own NWS forecast for the map center (`W.loadFor` with id `view`, so it works with no stands), runs `findSpots` and `findBenches`, then `standSites` (max 15), gives each spot its slope with `demTerrainAt`, and `scoreSites()` ranks the top 5 with `siteDay` for the hunt picked in the view's own chips; `siteView()` lists them, `M.renderSites()` numbers them on the map, and "Put a stand here" reuses `placePending('stand')`.
   - Pins: `js/pins.js` (loads after store) reads GPX, KML and KMZ (KMZ is unzipped with `DecompressionStream`) and takes the kind from the onX icon (`<onx:icon>`, `ICONS`), else guesses it from words in the name or note (`WORDS`). onX stamps every pin with the export time, so a time shared by all pins is dropped, and names like "Waypoint 10/22/25 05:35" become a blank name with that date (`dateName`). `toGpx()` writes stands, marks and routes, with `<type>standcast:kind</type>` so a round trip keeps kinds. `importView()` lets the user fix kinds before adding, and pins already present (same name within 5 yd) are skipped.
   - Camera photos: `mark.shots = [{ id, at, added }]`, dated by `exif.readDate()` (DateTimeOriginal, else DateTime, else the file date). `cameraBlock()` shows the gallery and the dawn/day/dusk/night counts. The viewer takes any item list (`openViewer(i, list)`). Backups carry shots as `x.data`.
-  - Sit log and wind checks: `snapPreds()` saves each stand's call for today's sits in `standcast.preds.v1` (it stops updating 30 minutes into the sit, and entries are kept 10 days). Logging a sit copies that call into the sit as `pred` (or works it out from the forecast if that still covers the day), with `kind` (AM/PM), `obs` and `outcome` (range, seen, busted, none). `saveSits()` updates `windFix`. The track record shows on the stand and on its ranking card.
+  - Sit log and wind checks: `snapPreds()` saves each stand's call for today's sits in `standcast.preds.v1` and tomorrow's (it stops updating 30 minutes into the sit, and entries are kept 10 days). Logging a sit copies that call into the sit as `pred`; with no saved call the sit is not scored, since NWS drops past hours and a late call would be wrong, with `kind` (AM/PM), `obs` and `outcome` (range, seen, busted, none). `saveSits()` updates `windFix`. The track record shows on the stand and on its ranking card.
+  - No signal: `getReady()` saves, for stands within 5 miles of the map center, the forecast, stand and walk ground heights, map tiles (`M.tilesAround`) and zoom-15 ground squares (`W.demUrlsAround`) into the `saved-v1` cache, which is never trimmed. Those downloads use `cache: 'no-store'`, which `sw.js` lets straight through so nothing is stored twice. `readyCard()` reports each part honestly.
+  - Battery saver (`settings.saver`): `saverTick()` freezes the animation after 1 minute without a touch and pauses GPS after 5 (not in follow mode); `wake()` resumes.
+  - Feedback: `sendFeedback()` uses the phone's share sheet. Never put stand locations or the owner's email in it.
   - `drawField` renders arrows, cones and swirls. Scent cones and puffs show when `layers.cone` is on and the stand's own `noCone` is not set.
   - Compass, locate and follow button, measure mode (yards).
   - Overlay switches (`OV_DEFAULT`), and the base button that cycles Summer, Leaf-off and Topo.
@@ -88,7 +93,7 @@ Scripts load in this order in `index.html`: engine, exif, marktypes, store, pins
 
 - `node --test tests/*.test.js` (or `npm test`) runs the engine, EXIF and pins unit tests. They must pass before packaging.
 - Run `node --check js/<file>.js` on any edited JS file.
-- For a local preview, run `npm run serve` (`scripts/serve.js`, plain Node with nothing to install) and open http://localhost:8080. It only listens on this computer. The service worker does not register in the preview pane, so offline behaviour has to be checked on the live site. Some things only behave right on a phone outdoors: GPS, compass heading, and DeviceOrientation (which needs a permission prompt on iOS).
+- For a local preview, run `npm run serve` (`scripts/serve.js`, plain Node with nothing to install) and open http://localhost:8080. It only listens on this computer. The service worker is unreliable in the preview pane (sometimes it registers and serves stale files, sometimes it will not register). To test offline, drive headless Edge over its debugging port (Node has WebSocket built in) and turn the network off for both the page and the service worker. Some things only behave right on a phone outdoors: GPS, compass heading, and DeviceOrientation (which needs a permission prompt on iOS).
 - Watch out for tests that depend on the time of day. Thermals depend on sun angle, so fix the forecast and date in tests.
 
 ## Data sources

@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   var SC = window.SC = window.SC || {};
-  var KEY = 'standcast.v1';
+  var KEY = SC.env.key('standcast.v1');
   var DEFAULT_VIEW = { lat: 37.66, lng: -93.76, zoom: 14 }; // Stockton Lake, MO
   var state = null;
 
@@ -42,7 +42,7 @@
     if (dbp) return dbp;
     dbp = new Promise(function (resolve, reject) {
       if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
-      var r = indexedDB.open('standcast', 1);
+      var r = indexedDB.open(SC.env.key('standcast'), 1);
       r.onupgradeneeded = function () { r.result.createObjectStore('photos'); };
       r.onsuccess = function () { resolve(r.result); };
       r.onerror = function () { reject(r.error); };

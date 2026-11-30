@@ -207,7 +207,7 @@
     stop(); sizeCanvas(); clear(); buildAxes(); buildGeo(); seed(); drawGlow(); start();
   }
   function start() {
-    if (running || !enabled || reduceMotion || document.hidden || !data) return;
+    if (running || resting || !enabled || reduceMotion || document.hidden || !data) return;
     if (!geo && !(data.stands && data.stands.length)) return;
     running = true; last = 0; raf = requestAnimationFrame(frame);
   }
@@ -323,10 +323,13 @@
     drawGlow();
     if (!running) start();
   }
+  // Resting freezes the last picture on screen; waking carries on from there.
+  var resting = false;
+  function rest(on) { if (resting === !!on) return; resting = !!on; if (resting) stop(); else if (map && data) start(); }
   function setEnabled(on) { enabled = !!on; if (!on) { stop(); clear(); } else reset(); }
   function setMode(m) { mode = m === 'wind' || m === 'thermal' ? m : 'both'; if (map && canvas) { clear(); drawGlow(); } }
   SC.flow = {
-    attach: attach, set: set, setEnabled: setEnabled, setMode: setMode, get mode() { return mode; },
+    attach: attach, set: set, setEnabled: setEnabled, setMode: setMode, rest: rest, get mode() { return mode; },
     get active() { return enabled && !reduceMotion; },
     get running() { return running; },
     _stats: function () { return { parts: parts.length, beads: beads.filter(function (b) { return b.ok; }).length, scent: scent.length, swirls: geo ? geo.swirls.length : 0, hasGeo: !!geo }; }

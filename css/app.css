@@ -381,6 +381,7 @@ textarea { resize: vertical; min-height: 96px; line-height: 1.4; }
 .sec-head { margin: 14px 0 6px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted, inherit); opacity: .85; }
 .gallery.shots { margin: 6px 0 10px; }
 .gal-when { position: absolute; left: 4px; right: 4px; bottom: 4px; font-size: 10px; font-weight: 700; color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000; text-align: left; white-space: nowrap; overflow: hidden; }
+.is-test .brand { outline: 3px solid #d63a2f; }
 .imp-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
 .imp-row { display: flex; align-items: center; gap: 8px; }
 .imp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
