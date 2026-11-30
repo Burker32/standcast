@@ -598,13 +598,14 @@
     return saveUrls(list.map(function (t) { return tileUrl(key, t); }), progress);
   }
   // Base map tiles covering the given spots: wide boxes zoomed out, boxM meters at zoom 16 and 17, and the middle 300 m at zoom 18.
-  function tilesAround(spots, boxM) {
-    var seen = {}, out = [], native = BASES[baseKey].maxNative || MAX_NATIVE;
+  function tilesAround(spots, boxM, key) {
+    key = key || baseKey;
+    var seen = {}, out = [], native = BASES[key].maxNative || MAX_NATIVE;
     spots.forEach(function (p) {
       function add(m, z0, z1) {
         var dLat = m / 111320, dLng = m / (111320 * Math.cos(p.lat * Math.PI / 180));
         tileList(L.latLngBounds([p.lat - dLat, p.lng - dLng], [p.lat + dLat, p.lng + dLng]), z0, Math.min(z1, native)).forEach(function (t) {
-          var u = tileUrl(baseKey, t); if (!seen[u]) { seen[u] = 1; out.push(u); }
+          var u = tileUrl(key, t); if (!seen[u]) { seen[u] = 1; out.push(u); }
         });
       }
       add(5000, 13, 13); add(3200, 14, 15);   // zoomed out, the screen shows far more ground

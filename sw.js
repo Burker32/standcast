@@ -4,7 +4,7 @@
  *  - Map library (Leaflet, leaflet-rotate): shipped with the app in vendor/, cached on install.
  *  - Fonts from CDNs: cached the first time they load.
  *  - Forecast and elevation calls are never cached here (the app keeps its own copy). */
-const VERSION = 'v49';
+const VERSION = 'v50';
 // The test copy shares this web address with the live app, so it keeps its caches under its own names (see js/env.js).
 const P = self.location.pathname.startsWith('/standcast-test/') ? 'sct-' : 'sc-';
 const SHELL = P + 'shell-' + VERSION;

@@ -173,7 +173,7 @@
   function loadField() {
     clearTimeout(fieldTimer);
     fieldTimer = setTimeout(() => {
-      if (!(settings().layers.field || settings().layers.swirl) || M.zoom < 13) { data.field = null; data.fieldKey = ''; M.renderField([]); return; }
+      if (SC.env.light || !(settings().layers.field || settings().layers.swirl) || M.zoom < 13) { data.field = null; data.fieldKey = ''; M.renderField([]); return; }
       const grid = E.flowGrid(M.bounds(), M.zoom, 420);
       const key = grid.spacing + ':' + grid.rows + 'x' + grid.cols + ':' + grid.pts[0].join(',');
       if (key === data.fieldKey && data.field) return;
@@ -191,7 +191,7 @@
   function loadBenches(announce) {
     clearTimeout(benchTimer);
     benchTimer = setTimeout(() => {
-      const on = !!(settings().overlays || {}).benches;
+      const on = !SC.env.light && !!(settings().overlays || {}).benches;
       // Ground cells of about 2 yd (1 yd when zoomed right in): fine enough to see a bench or old road bed only
       // 20 ft wide. Coarser data smears those into the hillside, so the layer needs a close zoom.
       const t = on && M.zoom >= 16 ? E.demTiles(M.bounds(), 60, 16, M.zoom >= 17.25 ? 17 : 16) : null;
@@ -215,7 +215,7 @@
   function loadSpots(announce) {
     clearTimeout(spotTimer);
     spotTimer = setTimeout(() => {
-      const ov = settings().overlays || {}, on = !!(ov.saddles || ov.funnels);
+      const ov = settings().overlays || {}, on = !SC.env.light && !!(ov.saddles || ov.funnels);
       const t = on && M.zoom >= 15 ? E.demTiles(M.bounds(), 150, 16, 15) : null;
       if (!t) { spotKey = ''; M.renderSpots(null); if (on && announce) toast('Zoom in closer to see saddles and funnels.'); return; }
       const key = [t.x0, t.y0, t.nx, t.ny, !!ov.saddles, !!ov.funnels].join(',');
@@ -540,6 +540,7 @@
     root.appendChild(h('div', { class: 'view-head' },
       h('h2', null, 'Which stand?'),
       win ? h('p', { class: 'sub' }, E.fmtDayClock(sit.start) + ' to ' + E.fmtClock(sit.end)) : null));
+    const lite = lightNote(); if (lite) root.appendChild(lite);
     const note = backupNote(); if (note) root.appendChild(note);
     if (data.sits.length) {
       root.appendChild(h('div', { class: 'chips', role: 'tablist', 'aria-label': 'Hunt window' },
@@ -1698,6 +1699,7 @@
     const c = M.center();
     return stands().map((s) => ({ s: s, d: distM(c.lat, c.lng, s.lat, s.lng) })).filter((x) => x.d <= READY_M).sort((a, b) => a.d - b.d).map((x) => x.s);
   }
+  const needsGround = (s) => !s.terrain || s.terrain.src !== 'lidar';
   function getReady() {
     if (ui.ready && ui.ready.busy) return;
     const list = readyStands();
@@ -1718,7 +1720,12 @@
       const fresh = list.every((s) => f.byStand[s.id]) && !f.error;
       row(fresh, fresh ? 'Forecast, updated just now' : 'Forecast could not be fully updated');
       say('Reading the ground at your stands…');
+      list.forEach((s) => { delete data.terrainFailed[s.id]; });
       return ensureTerrain();
+    }).then(() => {
+      if (!list.some(needsGround)) return null;
+      list.forEach((s) => { delete data.terrainFailed[s.id]; });
+      return new Promise((ok) => setTimeout(ok, 3000)).then(ensureTerrain);   // the elevation service drops some: one more go
     }).then(() => {
       const bad = list.filter((s) => !s.terrain || s.terrain.src !== 'lidar').length;
       row(!bad, bad ? 'Ground at ' + bad + ' of ' + list.length + ' stands did not load' : 'Ground and thermals at ' + list.length + (list.length === 1 ? ' stand' : ' stands'));
@@ -1726,14 +1733,20 @@
       if (!lines.length) return null;
       say('Reading the ground along your walks…');
       const probes = []; lines.forEach((l) => E.resampleLine(l).pts.forEach((p) => E.terrainProbePoints(p.lat, p.lng, 25).forEach((q) => probes.push(q))));
-      return W.elevations(probes).then((z) => { const miss = z.filter((v) => v == null).length; row(!miss, miss ? 'Ground along your walks is incomplete' : 'Scent check for ' + lines.length + (lines.length === 1 ? ' walk' : ' walks')); });
+      const gaps = (z) => z.some((v) => v == null);
+      return W.elevations(probes).then((z) => gaps(z) ? new Promise((ok) => setTimeout(ok, 2000)).then(() => W.elevations(probes)) : z).then((z) => { const miss = z.filter((v) => v == null).length; row(!miss, miss ? 'Ground along your walks is incomplete' : 'Scent check for ' + lines.length + (lines.length === 1 ? ' walk' : ' walks')); });
     }).then(() => {
-      const urls = M.tilesAround(spots, 800), use = urls.slice(0, READY_TILES);
-      say('Saving the map…');
-      return M.saveUrls(use, pct('Saving the map')).then((x) => {
-        const name = M.BASES[M.basemap].label;
+      // the map on screen first, then the photo maps, so switching between Summer and Leaf-off works out there
+      const keys = [M.basemap].concat(['imagery', 'leafoff'].filter((k) => k !== M.basemap));
+      const one = (key) => {
+       const urls = M.tilesAround(spots, 800, key), use = urls.slice(0, READY_TILES);
+       const name = key === 'imagery' ? 'Summer' : M.BASES[key].label;
+       say('Saving the ' + name + ' map…');
+       return M.saveUrls(use, pct('Saving the ' + name + ' map')).then((x) => {
         row(!x.failed && use.length === urls.length, name + ' map: ' + x.saved + ' of ' + urls.length + ' pieces saved' + (use.length < urls.length ? ' (too many stands at once; the nearest were saved)' : ''));
-      }, (e) => row(false, 'Map: ' + (e.message || 'could not be saved')));
+       }, (e) => row(false, name + ' map: ' + (e.message || 'could not be saved')));
+      };
+      return keys.reduce((p, k) => p.then(() => one(k)), Promise.resolve());
     }).then(() => {
       say('Saving the ground for Best stand spots…');
       return M.saveUrls(W.demUrlsAround(list, 1500).slice(0, 80), pct('Saving the ground')).then((x) => row(!x.failed, 'Ground for Best stand spots: ' + x.saved + ' of ' + x.total + ' squares saved'), () => row(false, 'Ground for Best stand spots could not be saved'));
@@ -1758,19 +1771,36 @@
   }
 
   /* ---- feedback: the phone's own share sheet, so no address or account is needed. No locations are included. ---- */
+  function crashText() {
+    const c = SC.env.crash, on = settings().overlays || {};
+    return (c ? 'Crashes: ' + c.n + ', last ' + new Date(c.at).toLocaleString() + ' at "' + c.step + '", ' + (c.online ? 'online' : 'no signal') : 'Crashes: none seen') +
+      '\nLayers: ' + (Object.keys(on).filter((k) => on[k]).concat(settings().layers.animate !== false ? ['moving air'] : []).join(', ') || 'none');
+  }
   function sendFeedback() {
     const ua = navigator.userAgent, note = ($('fb-note') && $('fb-note').value.trim()) || '';
     if (!note) { toast('Type what happened first.'); return; }
     const text = 'StandCast feedback\n\n' + note + '\n\n--- for fixing it (no locations) ---\n' +
       'Version ' + (ui.version || 'unknown') + (SC.env.TEST ? ' TEST' : '') + ', ' + (SC.env.installed() ? 'home screen' : 'browser') + ', ' + (navigator.onLine ? 'online' : 'no signal') + '\n' +
       'Screen ' + innerWidth + 'x' + innerHeight + ', map ' + M.basemap + ' zoom ' + M.zoom + ', turned ' + Math.round(M.bearing()) + '\n' +
-      stands().length + ' stands, ' + S.state.marks.length + ' marks' + (data.error ? ', forecast: ' + data.error : '') + (SC.lastError ? '\nLast error: ' + SC.lastError : '') + '\n' + ua;
+      stands().length + ' stands, ' + S.state.marks.length + ' marks' + (data.error ? ', forecast: ' + data.error : '') + (SC.lastError ? '\nLast error: ' + SC.lastError : '') + '\n' + crashText() + '\n' + ua;
     const copy = () => {
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('Copied. Paste it into a text to the person who gave you StandCast.'), () => toast('Could not copy it.'));
       else toast('This browser cannot share or copy text.');
     };
     if (navigator.share) navigator.share({ text: text }).catch((e) => { if (!e || e.name !== 'AbortError') copy(); });
     else copy();
+  }
+  function allLayersOn() {
+    SC.env.fullAgain();
+    if (SC.publand) SC.publand.setEnabled(settings().layers.publand !== false);
+    if (SC.flow) SC.flow.setEnabled(settings().layers.animate !== false);
+    applyOverlays(); loadField(); renderAll();
+  }
+  function lightNote() {
+    if (!SC.env.light) return null;
+    return h('div', { class: 'note warn' },
+      h('p', null, h('b', null, 'Started light. '), 'The app closed unexpectedly last time, so the extra map layers and moving air are off for now. Your stands, scores and settings are untouched.'),
+      h('button', { class: 'btn small', type: 'button', onclick: allLayersOn }, 'Turn everything back on'));
   }
   function feedbackBlock() {
     return h('div', { class: 'block' }, h('h3', null, 'Send feedback'),
@@ -1883,7 +1913,7 @@
     });
     root.appendChild(h('div', { class: 'block' }, h('h3', null, 'No signal in the woods'),
       h('p', { class: 'line' }, 'Zoom to the property you hunt, then save the map. Your stands, marks and the last forecast also work offline. Install StandCast to your home screen for the best results.'), sizeBtn,
-      h('p', { class: 'line' }, 'Better: move the map to where you hunt and tap Get ready for no signal. It saves the forecast, the map you are using, the ground and your walk checks for every stand within 5 miles, then tells you what did and did not save. Roads, property lines, new public land areas and the moving thermal picture in places you have not viewed still need signal.'),
+      h('p', { class: 'line' }, 'Better: move the map to where you hunt and tap Get ready for no signal. It saves the forecast, the Summer and Leaf-off maps (and Topo, if that is the map on screen), the ground and your walk checks for every stand within 5 miles, then tells you what did and did not save. Roads, property lines, new public land areas and the moving thermal picture in places you have not viewed still need signal.'),
       readyCard()));
     root.appendChild(feedbackBlock());
     root.appendChild(h('div', { class: 'block' }, h('h3', null, 'Battery saver'),
@@ -2064,7 +2094,7 @@
   const OV_DEFAULT = { hillshade: 0.6, contours: 0.9, crops: 0.45, benches: 0.75, labels: 1, hydro: 1 };
   function ovOpacity(name) { const o = settings().ovOpacity || {}; return o[name] != null ? o[name] : OV_DEFAULT[name]; }
   function applyOverlays() {
-    const on = settings().overlays || {};
+    const on = SC.env.light ? { names: false } : settings().overlays || {};
     ['hillshade', 'contours', 'crops', 'labels', 'hydro'].forEach((n) => M.setOverlay(n, !!on[n], ovOpacity(n)));
     if (SC.roads) SC.roads.setEnabled(!!on.roadlines);
     if (SC.parcels) SC.parcels.setEnabled(!!on.parcels);
@@ -2222,6 +2252,7 @@
       return;
     }
     S.load();
+    SC.env.step('map');
     decorateChrome();
     let saveTimer = null;
     M.init('map', {
@@ -2241,7 +2272,7 @@
         onTap: (info, ll) => { if (ui.measure && ll) addMeasurePoint(ll.lat, ll.lng); else if (ui.placing && ll) placeAt(ll.lat, ll.lng); else if (!tapCancels() && !closeOpen() && !roadAt(ll)) showLand(info); },
         onStatus: (st) => { if (st === 'error') toast('Could not load public land. Check your signal.'); }
       });
-      SC.publand.setEnabled(settings().layers.publand !== false);
+      SC.publand.setEnabled(!SC.env.light && settings().layers.publand !== false);
     } } catch (e) { console.warn('public land layer off', e); }
     // The topo and hybrid maps already print town names, so ours are only added on the photo maps.
     try { if (SC.labels && M.leaflet) SC.labels.attach(M.leaflet, { showTowns: () => settings().basemap !== 'topo' && settings().basemap !== 'hybrid' }); }
@@ -2253,7 +2284,7 @@
         onStatus: (st) => { if (st === 'error') toast('Could not load roads and trails. Check your signal.'); }
       });
     } } catch (e) { console.warn('roads layer off', e); }
-    try { if (SC.flow && M.leaflet) { SC.flow.attach(M.leaflet); SC.flow.setMode(settings().airMode || 'both'); SC.flow.setEnabled(settings().layers.animate !== false); } }
+    try { if (SC.flow && M.leaflet) { SC.flow.attach(M.leaflet); SC.flow.setMode(settings().airMode || 'both'); SC.flow.setEnabled(!SC.env.light && settings().layers.animate !== false); } }
     catch (e) { console.warn('moving air off', e); }
     if (M.canRotate) {
       const c = $('compass'); c.hidden = false;
@@ -2278,10 +2309,13 @@
       else if (k === 'cancel') { const id = ui.measure.route && ui.measure.route.standId; endMeasure(); if (id) { selectStand(id); if (isMobile()) setSheet('half'); } }
     });
     if (settings().layers.rings == null) { settings().layers.rings = true; S.save(); }   // new in v43: on for everyone
+    SC.env.step('layers');
     applyOverlays();
     wire(); syncLayerUi(); setSheet(isMobile() ? 'half' : 'full');
+    SC.env.step('stands');
     renderAll();
-    refresh();
+    SC.env.step('forecast');
+    refresh().then(() => SC.env.step('running'));
     loadField();
     startLocation();
     startSaver();
