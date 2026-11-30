@@ -54,8 +54,27 @@
   window.addEventListener('pagehide', survived);
   document.addEventListener('visibilitychange', function () { if (document.hidden) survived(); });
 
-  SC.env = {
-    get light() { return light; }, fullAgain: function () { light = false; }, step: step, get crash() { return boot.crash || null; },
+  /* Only the map zooms. On an iPhone a pinch or double tap on the menus can zoom the whole page, and then the map
+   * takes every pinch, so there is no way back out. Block it, and snap back if it happens anyway. */
+  var iPhone = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var VIEW = 'width=device-width, initial-scale=1, viewport-fit=cover';
+  function fixView() {
+    var m = document.querySelector('meta[name="viewport"]');
+    if (!m) return;
+    m.content = VIEW + ', minimum-scale=1, maximum-scale=1.0001';      // a changed value makes the phone apply it again
+    setTimeout(function () { m.content = VIEW + ', minimum-scale=1, maximum-scale=1'; }, 60);
+  }
+  if (iPhone) {
+    fixView();
+    ['gesturestart', 'gesturechange'].forEach(function (k) { document.addEventListener(k, function (e) { e.preventDefault(); }, { passive: false }); });
+    window.addEventListener('pageshow', fixView);
+    var zt = 0;
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', function () {
+      clearTimeout(zt); zt = setTimeout(function () { if (window.visualViewport.scale > 1.02) { fixView(); window.scrollTo(0, 0); } }, 250);
+    });
+  }
+
+  SC.env = {    get light() { return light; }, fullAgain: function () { light = false; }, step: step, get crash() { return boot.crash || null; },
     TEST: TEST, CACHE: CACHE, key: function (k) { return TEST ? 'test.' + k : k; },
     keepStorage: keepStorage, storageState: storageState, installed: installed, version: version
   };

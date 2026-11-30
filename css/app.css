@@ -58,6 +58,7 @@ html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg); color: var(--fg); font: 16px/1.4 var(--body);
   -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
+  touch-action: pan-x pan-y;   /* scroll with a finger, but never zoom the whole page (the map has its own pinch) */
 }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; color: inherit; }

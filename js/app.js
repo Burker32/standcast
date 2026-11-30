@@ -1781,7 +1781,7 @@
     if (!note) { toast('Type what happened first.'); return; }
     const text = 'StandCast feedback\n\n' + note + '\n\n--- for fixing it (no locations) ---\n' +
       'Version ' + (ui.version || 'unknown') + (SC.env.TEST ? ' TEST' : '') + ', ' + (SC.env.installed() ? 'home screen' : 'browser') + ', ' + (navigator.onLine ? 'online' : 'no signal') + '\n' +
-      'Screen ' + innerWidth + 'x' + innerHeight + ', map ' + M.basemap + ' zoom ' + M.zoom + ', turned ' + Math.round(M.bearing()) + '\n' +
+      'Screen ' + innerWidth + 'x' + innerHeight + ' (phone ' + screen.width + 'x' + screen.height + ' at ' + devicePixelRatio + ', page zoom ' + (window.visualViewport ? visualViewport.scale.toFixed(2) : '?') + '), map ' + M.basemap + ' zoom ' + M.zoom + ', turned ' + Math.round(M.bearing()) + '\n' +
       stands().length + ' stands, ' + S.state.marks.length + ' marks' + (data.error ? ', forecast: ' + data.error : '') + (SC.lastError ? '\nLast error: ' + SC.lastError : '') + '\n' + crashText() + '\n' + ua;
     const copy = () => {
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('Copied. Paste it into a text to the person who gave you StandCast.'), () => toast('Could not copy it.'));
